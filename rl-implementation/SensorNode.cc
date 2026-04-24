@@ -901,7 +901,7 @@ void SensorNode::handleMessage(cMessage *msg)
         }
         delete msg;
     } else if (!strcmp(msg->getName(), "HELLO")) {
-        // Record UAV beacon for proximity tracking
+        printf("Node %d received HELLO from UAV at t=%.2f\n", getIndex(), simTime().dbl());
         recentUAVBeacons.push_back(simTime());
         
         // Extract HELLO parameters
@@ -934,12 +934,12 @@ void SensorNode::handleMessage(cMessage *msg)
             cModule *uav = getParentModule()->getSubmodule("uav");
             if (uav) {
                 sendDirect(statusMsg, uav, "directIn");
-                EV << "Node " << getIndex() << " sent STATUS to UAV: queue=" << aggregatedDataSize 
-                   << ", age=" << avgAge << ", energy=" << energy << endl;
+                printf("Node %d sent STATUS to UAV: queue=%d\n", getIndex(), (int)aggregatedDataSize);
             }
         }
         delete msg;
     } else if (!strcmp(msg->getName(), "UAV_COLLECT")) {
+        EV << "CH " << getIndex() << " received UAV_COLLECT message" << endl;
         // Both CHs and independent nodes transfer buffered data to UAV
         // Update aggregatedDataSize if it's zero but we have packets (unclustered node case)
         if (aggregatedDataSize == 0 && !aggregatedPacketIDs.empty()) {
@@ -1129,9 +1129,9 @@ SensorNode::NodeState SensorNode::observeNodeState() {
     
     // Update proximity history (exponential moving average)
     double recentBeaconCount = recentUAVBeacons.size();
-    double timeSinceLastBeacon = recentUAVBeacons.empty() ? roundDuration.dbl() : 
+    double timeSinceLastBeacon = recentUAVBeacons.empty() ? roundDuration : 
                                 (simTime() - recentUAVBeacons.back()).dbl();
-    double proximityScore = std::max(0.0, 1.0 - (timeSinceLastBeacon / roundDuration.dbl()));
+    double proximityScore = std::max(0.0, 1.0 - (timeSinceLastBeacon / roundDuration));
     uavProximityHistory = 0.8 * uavProximityHistory + 0.2 * proximityScore;
     
     state.uavProximity = (uavProximityHistory > 0.5) ? 1 : 0; // HIGH : LOW
@@ -1391,6 +1391,10 @@ void SensorNode::performNodeRLRefinement() {
                                std::to_string(currentState.neighborDensity) + "," +
                                std::to_string(currentState.uavProximity);
         metrics->recordRLStateVisit(stateHash);
+        
+        // Accumulate for convergence detection
+        metrics->accumulateRoundReward(reward);
+        metrics->accumulateRoundExplorationRate(epsilon_node);
     }
     
     // Store for next update
@@ -1456,6 +1460,10 @@ void SensorNode::performCHRLRouting() {
                                std::to_string(currentState.uavProximity) + "," +
                                std::to_string(currentState.neighborDist);
         metrics->recordRLStateVisit(stateHash);
+        
+        // Accumulate for convergence detection
+        metrics->accumulateRoundReward(reward);
+        metrics->accumulateRoundExplorationRate(epsilon_ch);
     }
     
     // Store for next update

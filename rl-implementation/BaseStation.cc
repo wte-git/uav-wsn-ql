@@ -14,7 +14,7 @@ void BaseStation::handleMessage(omnetpp::cMessage *msg)
 {
     if (!strcmp(msg->getName(), "AGGREGATED_DATA") || !strcmp(msg->getName(), "UAV_DATA")) {
         // Data received from UAV or CH within range
-        EV << "BaseStation received message: " << msg->getName() << " at time " << simTime() << endl;
+        printf("BaseStation received %s at t=%.2f\n", msg->getName(), simTime().dbl());
         if (msg->hasPar("dataSize")) {
             int dataSize = msg->par("dataSize");
             totalBitsReceived += dataSize;
@@ -24,7 +24,7 @@ void BaseStation::handleMessage(omnetpp::cMessage *msg)
             if (msg->hasPar("packetIDs")) {
                 const char* packetIDsCStr = msg->par("packetIDs").stringValue();
                 std::string packetIDsStr = std::string(packetIDsCStr);
-                EV << "BaseStation parsing packet IDs: '" << packetIDsStr << "'" << endl;
+                printf("BaseStation parsing packet IDs: '%s'\n", packetIDsStr.c_str());
                 
                 int parsedCount = 0;
                 // Parse comma-separated packet IDs
@@ -33,6 +33,7 @@ void BaseStation::handleMessage(omnetpp::cMessage *msg)
                     if (pos > 0) {
                         try {
                             int packetId = std::stoi(packetIDsStr.substr(0, pos));
+                            printf("BaseStation recording packet %d\n", packetId);
                             metrics->recordPacketReception(packetId, simTime());
                             parsedCount++;
                         } catch (...) {
@@ -45,6 +46,7 @@ void BaseStation::handleMessage(omnetpp::cMessage *msg)
                 if (!packetIDsStr.empty()) {
                     try {
                         int packetId = std::stoi(packetIDsStr);
+                        printf("BaseStation recording packet %d\n", packetId);
                         metrics->recordPacketReception(packetId, simTime());
                         parsedCount++;
                     } catch (...) {

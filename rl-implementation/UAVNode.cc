@@ -114,7 +114,10 @@ void UAVNode::handleMessage(cMessage *msg)
                 currentMode = ENTER_NETWORK;
                 // Calculate flight time to network center (BS to network center ~351m at 10m/s = 35s)
                 double flightTime = 35.0;  // Matches global sync design
-                scheduleAt(simTime() + flightTime, msg);
+                if (msg->isScheduled())
+                    rescheduleAt(simTime() + flightTime, msg);
+                else
+                    scheduleAt(simTime() + flightTime, msg);
                 return;
             }
                 
@@ -139,11 +142,15 @@ void UAVNode::handleMessage(cMessage *msg)
                 currentMode = RETURN_HOME;
                 // Process data forwarding immediately (no additional flight needed)
                 // Fall through to RETURN_HOME processing
-                scheduleAt(simTime(), msg);
+                if (msg->isScheduled())
+                    rescheduleAt(simTime(), msg);
+                else
+                    scheduleAt(simTime(), msg);
                 return;
                 
             case RETURN_HOME:
                 // Forward all collected data to Base Station before waiting
+                printf("UAV in RETURN_HOME mode, collectedData.size()=%d\n", (int)collectedData.size());
                 if (!collectedData.empty()) {
                     int totalDataSize = 0;
                     std::string allPacketIDs = "";
@@ -168,9 +175,7 @@ void UAVNode::handleMessage(cMessage *msg)
                         
                         sendDirect(dataMsg, bs, "directIn");
                         
-                        EV << "UAV forwarded " << totalDataSize << " bits (" 
-                           << collectedData.size() << " batches, round " << currentRound 
-                           << ") to Base Station" << endl;
+                        printf("UAV forwarded %d bits to Base Station\n", totalDataSize);
                     }
                     
                     // Clear buffer for next round
@@ -203,11 +208,10 @@ void UAVNode::handleMessage(cMessage *msg)
                << " (roundEndTime=" << roundEndTime << ") - leaving network" << endl;
             
             currentMode = LEAVE_NETWORK;
-            if (modeTimer->isScheduled()) {
-                cancelEvent(modeTimer);
-            }
-            // Fly back to base station (35s flight time)
-            scheduleAt(simTime() + 35.0, modeTimer);
+            if (modeTimer->isScheduled())
+                rescheduleAt(simTime() + 35.0, modeTimer);
+            else
+                scheduleAt(simTime() + 35.0, modeTimer);
             return;
         }
         
@@ -220,9 +224,18 @@ void UAVNode::handleMessage(cMessage *msg)
         }
         return;
     }
+    else if (!strcmp(msg->getName(), "CH_ADV")) {
+        int chID = msg->par("chId");
+        double chX = msg->par("chX");
+        double chY = msg->par("chY");
+        EV << "UAV received CH_ADV from node " << chID << " at (" << chX << "," << chY << ")" << endl;
+        delete msg;
+        return;
+    }
     else if (!strcmp(msg->getName(), "STATUS")) {
         int nodeID = msg->par("nodeID");
         int queueSize = msg->par("queueSize");
+        printf("UAV received STATUS from node %d: queue=%d\n", nodeID, queueSize);
         double avgPacketAge = msg->par("avgPacketAge");
         double residualEnergy = msg->par("residualEnergy");
         
@@ -247,7 +260,8 @@ void UAVNode::handleMessage(cMessage *msg)
         discoveredCHs.push_back(ch);
         
         EV << "UAV received STATUS from node " << nodeID << ": queue=" << queueSize 
-           << ", age=" << avgPacketAge << ", energy=" << residualEnergy << ", priority=" << ch.priority << endl;
+           << ", age=" << avgPacketAge << ", energy=" << residualEnergy << ", priority=" << ch.priority 
+           << " (total discovered CHs: " << discoveredCHs.size() << ")" << endl;
         
         delete msg;
         return;
@@ -289,8 +303,7 @@ void UAVNode::handleMessage(cMessage *msg)
         buffer.sourceNodeId = chID;
         collectedData.push_back(buffer);
         
-        EV << "UAV buffered " << dataSize << " bits (" << packetIDs.size() 
-           << " packets) from node " << chID << " - will forward to BaseStation" << endl;
+        printf("UAV buffered %d bits (%d packets) from node %d\n", dataSize, (int)packetIDs.size(), chID);
         
         delete msg;
         return;
@@ -438,9 +451,7 @@ void UAVNode::executeRandomWaypoint()
         }
         
         currentMode = LEAVE_NETWORK;
-        if (modeTimer->isScheduled()) {
-            cancelEvent(modeTimer);
-        }
+        cancelEvent(modeTimer);
         // Fly back to base station (35s flight time)
         scheduleAt(simTime() + 35.0, modeTimer);
         return;
@@ -448,10 +459,10 @@ void UAVNode::executeRandomWaypoint()
     
     // Schedule arrival at waypoint (KEY: CONSUME TIME)
     currentMode = RANDOM_WAYPOINT;
-    if (modeTimer->isScheduled()) {
-        cancelEvent(modeTimer);
-    }
-    scheduleAt(simTime() + flyTime, modeTimer);
+    if (modeTimer->isScheduled())
+        rescheduleAt(simTime() + flyTime, modeTimer);
+    else
+        scheduleAt(simTime() + flyTime, modeTimer);
     
     EV << "UAV flying to waypoint (" << currentWaypoint.x << "," << currentWaypoint.y 
        << "), dist=" << dist << "m, arrival in " << flyTime << "s" << endl;
@@ -488,7 +499,7 @@ void UAVNode::sendBeacon()
         cModule *node = getParentModule()->getSubmodule("node", i);
         if (node) {
             cMessage *hello = new cMessage("HELLO");
-            hello->addPar("uavID") = getIndex();
+            hello->addPar("uavID") = 0;  // UAV has fixed ID 0
             hello->addPar("currentPosX") = currentPos.x;
             hello->addPar("currentPosY") = currentPos.y;
             hello->addPar("currentPosZ") = currentPos.z;
@@ -591,11 +602,10 @@ void UAVNode::contactAllCHsInRange()
     }
     
     if (!nearbyUnvisitedCHs.empty()) {
-        EV << "UAV at waypoint: found " << nearbyUnvisitedCHs.size() 
-           << " unvisited CHs/nodes in range (" << commRadius << "m)" << endl;
-        
-        // Contact the first one - after T_c, contactTimer will trigger and check for more
+        printf("UAV at waypoint: found %d unvisited CHs in range\n", (int)nearbyUnvisitedCHs.size());
         contactCH(*nearbyUnvisitedCHs[0]);
+    } else {
+        printf("UAV at waypoint: no unvisited CHs in range\n");
     }
 }
 
@@ -666,6 +676,9 @@ void UAVNode::contactCH(const DiscoveredCH& ch)
     // Collect data
     cMessage *collectMsg = new cMessage("UAV_COLLECT");
     sendDirect(collectMsg, chNode, "directIn");
+    printf("UAV sent UAV_COLLECT to CH %d\n", ch.id);
+    
+    EV << "UAV sent UAV_COLLECT to CH " << ch.id << endl;
     
     visitedSet.insert(ch.id);
     totalCHsVisited++;
@@ -692,10 +705,10 @@ void UAVNode::leaveNetwork()
     double dist = currentPos.distanceTo(baseStationPos);
     double flyTime = dist / searchSpeed;
     
-    if (modeTimer->isScheduled()) {
-        cancelEvent(modeTimer);
-    }
-    scheduleAt(simTime() + flyTime, modeTimer);
+    if (modeTimer->isScheduled())
+        rescheduleAt(simTime() + flyTime, modeTimer);
+    else
+        scheduleAt(simTime() + flyTime, modeTimer);
     
     EV << "UAV leaving network, flying to base station, dist=" << dist 
        << "m, arrival in " << flyTime << "s" << endl;
@@ -907,6 +920,22 @@ void UAVNode::performUAVRLScheduling() {
     double reward = computeUAVReward(action);
     UAVState nextState = observeUAVState();
     updateUAVQTable(lastUAVState, lastUAVAction, lastUAVReward, currentState);
+    
+    // Record RL metrics
+    if (metrics) {
+        metrics->recordRLReward(currentRound, reward);
+        bool isExploration = (uniform(0,1) < epsilon_uav); // Approximation
+        metrics->recordRLAction(currentRound, isExploration);
+        std::string stateHash = std::to_string(currentState.chQueue) + "," + 
+                               std::to_string(currentState.chAge) + "," +
+                               std::to_string(currentState.chEnergy) + "," +
+                               std::to_string(currentState.chDistance);
+        metrics->recordRLStateVisit(stateHash);
+        
+        // Accumulate for convergence detection
+        metrics->accumulateRoundReward(reward);
+        metrics->accumulateRoundExplorationRate(epsilon_uav);
+    }
     
     // Update last state
     lastUAVState = currentState;

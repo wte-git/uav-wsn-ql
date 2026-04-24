@@ -178,7 +178,9 @@ class SensorNode : public omnetpp::cSimpleModule
     void updateNodeQTable(NodeState state, NodeAction action, double reward, NodeState nextState);
     void updateCHQTable(CHState state, CHAction action, double reward, CHState nextState);
     
-    // UAV beacon tracking for enhanced state observation
+    // RL execution
+    void performNodeRLRefinement();
+    void performCHRLRouting();
     std::vector<simtime_t> recentUAVBeacons;  // Timestamps of recent UAV beacons
     double uavProximityHistory;  // Moving average of UAV proximity (0-1)
     

@@ -16,6 +16,47 @@ struct Location {
         double dz = z - other.z;
         return sqrt(dx*dx + dy*dy + dz*dz);
     }
+
+    double magnitude() const {
+        return sqrt(x*x + y*y + z*z);
+    }
+
+    Location operator+(const Location& other) const {
+        return Location(x + other.x, y + other.y, z + other.z);
+    }
+
+    Location operator-(const Location& other) const {
+        return Location(x - other.x, y - other.y, z - other.z);
+    }
+
+    Location operator*(double scalar) const {
+        return Location(x * scalar, y * scalar, z * scalar);
+    }
+
+    Location operator/(double scalar) const {
+        if (scalar == 0) {
+            return Location(0,0,0);
+        }
+        return Location(x / scalar, y / scalar, z / scalar);
+    }
+
+    Location& operator+=(const Location& other) {
+        x += other.x;
+        y += other.y;
+        z += other.z;
+        return *this;
+    }
+
+    Location& operator-=(const Location& other) {
+        x -= other.x;
+        y -= other.y;
+        z -= other.z;
+        return *this;
+    }
+
+    friend Location operator*(double scalar, const Location& loc) {
+        return Location(loc.x * scalar, loc.y * scalar, loc.z * scalar);
+    }
 };
 
 #endif

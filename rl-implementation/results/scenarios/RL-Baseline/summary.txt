@@ -1,0 +1,15 @@
+=== Simulation Summary ===
+Total Nodes: 100
+FND (First Node Death): Round 442
+LND (Last Node Death): Round 659
+Total Packets Generated: 5417
+Total Packets Received: 3662
+Overall PDR: 0.67602
+Average End-to-End Delay: 491.175 s
+Total Energy Consumed: 50.0506 J
+Total Contact Events: 1756
+Total Expired Packets: 1752
+Buffer Overflow Rate: 0.323426
+Unique RL States Visited: 10
+RL Actions Taken: 43723
+RL Exploration Actions: 2559

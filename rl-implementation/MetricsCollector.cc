@@ -18,6 +18,14 @@ MetricsCollector::MetricsCollector()
     configuredRoundDuration = 200.0;  // FIXED: Synced with omnetpp.ini 200s rounds
     fndCandidateRound = -1;
     
+    rlConvergenceRound = -1;
+    rlConverged = false;
+    
+    roundTotalReward = 0.0;
+    roundRewardCount = 0;
+    roundTotalExplorationRate = 0.0;
+    roundExplorationCount = 0;
+    
     // Global timing parameters for 200s rounds with Pure Random Waypoint Model
     // CORRECTED FORMULA for square area: E[L] = a × (2 + sqrt(2) + 5×ln(1+sqrt(2))) / 15 ≈ 0.521×a
     // For 500×500m area: E[L] ≈ 0.521 × 500 = 260.5m expected flight distance
@@ -92,30 +100,47 @@ void MetricsCollector::initialize(int numNodes, simtime_t startTime)
     fndCandidateRound = -1;
     totalExpiredPackets = 0;
     
-    // Get output directory from OMNeT++
+    // Get output directory from OMNeT++ (resultdir is the standard option)
     cConfigurationEx *config = cSimulation::getActiveEnvir()->getConfigEx();
-    cConfigOption *outputDirOption = cConfigOption::find("outputdir");
+    cConfigOption *outputDirOption = cConfigOption::find("result-dir");
     if (outputDirOption) {
-        outputDir = config->getAsPath(outputDirOption);
+        outputDir = config->getAsString(outputDirOption);
+    } else {
+        outputDirOption = cConfigOption::find("outputdir");
+        if (outputDirOption) {
+            outputDir = config->getAsString(outputDirOption);
+        }
     }
     if (outputDir.empty()) {
         outputDir = "results";
     }
-    
-    // Prevent deeply nested output directories that could fill the drive
-    size_t slashCount = 0;
-    size_t pos = 0;
-    while ((pos = outputDir.find('/', pos)) != std::string::npos) {
-        slashCount++;
-        pos++;
+
+    // Normalize path separators and remove duplicate results segments
+    while (outputDir.find("//") != std::string::npos) {
+        outputDir.erase(outputDir.find("//"), 1);
     }
-    if (slashCount > 1) {
-        // More than one level deep, flatten to results/lastDir
+    while (outputDir.size() > 1 && outputDir.back() == '/') {
+        outputDir.pop_back();
+    }
+    
+    // Remove repeated "results/" segments like "results/results/..."
+    const std::string repeatedPrefix = "results/results/";
+    size_t repeatPos = std::string::npos;
+    while ((repeatPos = outputDir.find(repeatedPrefix)) != std::string::npos) {
+        outputDir.erase(repeatPos + 8, 8);
+    }
+
+    // Protect from absolute output paths or deep nesting by keeping top-level results hierarchy
+    if (outputDir.rfind("results/", 0) == 0) {
+        // Keep user-intended subdirectory structure under results/
+        // Example: results/scenarios/RL-Baseline remains unchanged.
+    } else if (outputDir.find('/') != std::string::npos) {
+        // If the path is deeply nested but outside results, keep only the last segment under results
         size_t lastSlash = outputDir.find_last_of('/');
-        std::string lastDir = (lastSlash != std::string::npos) ? outputDir.substr(lastSlash + 1) : outputDir;
+        std::string lastDir = outputDir.substr(lastSlash + 1);
         outputDir = "results/" + lastDir;
     }
-    
+
     // Always create the output directory
     system(("mkdir -p " + outputDir).c_str());
     
@@ -145,9 +170,20 @@ void MetricsCollector::initialize(int numNodes, simtime_t startTime)
     networkFile << "Round,Time,TotalEnergy,AliveNodes,DeadNodes,AvgEnergy\n";
     
     clusteringFile.open(outputDir + "/clustering.csv");
+    rlRewardFile.open(outputDir + "/rl_rewards.csv");
+    rlRewardFile << "Round,Reward\n";
+    rlActionFile.open(outputDir + "/rl_actions.csv");
+    rlActionFile << "Round,Exploration,ActionCount\n";
+    rlStateVisitFile.open(outputDir + "/rl_state_visits.csv");
+    rlStateVisitFile << "StateHash,Visits\n";
+    bufferOverflowFile.open(outputDir + "/buffer_overflow.csv");
+    bufferOverflowFile << "Round,ExpiredPackets,TotalGenerated,OverflowRate\n";
     
-        uavTrajectoryFile.open(outputDir + "/uav_trajectory.csv");
-        uavTrajectoryFile << "Time,X,Y,Z,Event\n";
+    rlConvergenceFile.open(outputDir + "/rl_convergence.csv");
+    rlConvergenceFile << "Round,Converged,AverageReward,ExplorationRate,RewardStability\n";
+    
+    uavTrajectoryFile.open(outputDir + "/uav_trajectory.csv");
+    uavTrajectoryFile << "Time,X,Y,Z,Event\n";
     clusteringFile << "Round,ClusterID,MemberCount,ExpectedMembers,ReceivedMembers,AggregationCompletion,AvgMembersPerCluster,TotalClusters,UnclusteredNodes,AvgDistToCH,DeadlineHit\n";
 }
 
@@ -185,6 +221,11 @@ void MetricsCollector::finalize()
     if (networkFile.is_open()) networkFile.close();
     if (clusteringFile.is_open()) clusteringFile.close();
     if (uavTrajectoryFile.is_open()) uavTrajectoryFile.close();
+    if (rlRewardFile.is_open()) rlRewardFile.close();
+    if (rlActionFile.is_open()) rlActionFile.close();
+    if (rlStateVisitFile.is_open()) rlStateVisitFile.close();
+    if (bufferOverflowFile.is_open()) bufferOverflowFile.close();
+    if (rlConvergenceFile.is_open()) rlConvergenceFile.close();
 
     // Rewrite PDR file with final per-round delivery (accounts for late arrivals)
     {
@@ -227,7 +268,36 @@ void MetricsCollector::finalize()
     summaryFile << "Average End-to-End Delay: " << calculateAverageDelay() << " s\n";
     summaryFile << "Total Energy Consumed: " << totalEnergyConsumed << " J\n";
     summaryFile << "Total Contact Events: " << contactEvents.size() << "\n";
+    summaryFile << "Total Expired Packets: " << totalExpiredPackets << "\n";
+    summaryFile << "Buffer Overflow Rate: ";
+    if (totalPacketsGenerated > 0) {
+        summaryFile << (double)totalExpiredPackets / totalPacketsGenerated;
+    } else {
+        summaryFile << "0";
+    }
+    summaryFile << "\n";
+    summaryFile << "Unique RL States Visited: " << rlStateVisitCounts.size() << "\n";
+    int totalRLActions = 0;
+    for (auto &entry : roundRLActionCount) {
+        totalRLActions += entry.second;
+    }
+    int totalRLExplorations = 0;
+    for (auto &entry : roundRLExplorationCount) {
+        totalRLExplorations += entry.second;
+    }
+    summaryFile << "RL Actions Taken: " << totalRLActions << "\n";
+    summaryFile << "RL Exploration Actions: " << totalRLExplorations << "\n";
     summaryFile.close();
+
+    if (!rlStateVisitCounts.empty()) {
+        std::ofstream rlStateOut(outputDir + "/rl_state_visits.csv", std::ios::app);
+        if (rlStateOut.is_open()) {
+            for (const auto &entry : rlStateVisitCounts) {
+                rlStateOut << entry.first << "," << entry.second << "\n";
+            }
+            rlStateOut.close();
+        }
+    }
 }
 
 void MetricsCollector::startNewRound(int roundNum)
@@ -306,6 +376,13 @@ void MetricsCollector::endCurrentRound()
     int recvCount = roundReceivedMap[currentRound];
     double pdr = (genCount > 0) ? (double)recvCount / genCount : 0.0;
     writePDRData(currentRound, pdr);
+    
+    if (bufferOverflowFile.is_open()) {
+        int expired = roundExpiredMap[currentRound];
+        double rate = (genCount > 0) ? (double)expired / genCount : 0.0;
+        bufferOverflowFile << currentRound << "," << expired << "," << genCount << "," << rate << "\n";
+        bufferOverflowFile.flush();
+    }
 }
 
 int MetricsCollector::generatePacket(int sourceNode, simtime_t genTime, int dataSize)
@@ -328,7 +405,9 @@ int MetricsCollector::generatePacket(int sourceNode, simtime_t genTime, int data
 
 void MetricsCollector::recordPacketReception(int packetId, simtime_t recvTime)
 {
+    printf("recordPacketReception called for packet %d\n", packetId);
     if (packetTracker.find(packetId) != packetTracker.end()) {
+        printf("Packet %d found in tracker\n", packetId);
         packetTracker[packetId].recvTime = recvTime;
         double delay = (recvTime - packetTracker[packetId].genTime).dbl();
         
@@ -337,6 +416,7 @@ void MetricsCollector::recordPacketReception(int packetId, simtime_t recvTime)
         int genRound = packetTracker[packetId].genRound;
         roundReceivedMap[genRound]++;
         totalPacketsReceived++;
+        printf("MetricsCollector: totalPacketsReceived now %d\n", totalPacketsReceived);
 
         // Throughput is measured at reception time (current round)
         roundPacketsReceived++;
@@ -346,6 +426,8 @@ void MetricsCollector::recordPacketReception(int packetId, simtime_t recvTime)
         roundDelays.push_back(delay);
         allDelays.push_back(delay);
         writeDelayData(packetId, delay);
+    } else {
+        printf("Packet %d NOT found in tracker!\n", packetId);
     }
 }
 
@@ -354,9 +436,118 @@ void MetricsCollector::recordExpiredPacket(int packetId, int currentRound, int g
     // Mark packet as expired/lost - do not count as received
     // These packets timed out waiting for UAV collection
     totalExpiredPackets++;
+    roundExpiredMap[currentRound]++;
+}
+
+void MetricsCollector::recordRLReward(int roundNum, double reward)
+{
+    roundRLRewardSum[roundNum] += reward;
+    roundRLRewardCount[roundNum] += 1;
+    if (rlRewardFile.is_open()) {
+        rlRewardFile << roundNum << "," << reward << "\n";
+        rlRewardFile.flush();
+    }
+}
+
+void MetricsCollector::recordRLAction(int roundNum, bool exploration)
+{
+    roundRLActionCount[roundNum] += 1;
+    if (exploration) {
+        roundRLExplorationCount[roundNum] += 1;
+    }
+    if (rlActionFile.is_open()) {
+        rlActionFile << roundNum << "," << (exploration ? 1 : 0) << "," << roundRLActionCount[roundNum] << "\n";
+        rlActionFile.flush();
+    }
+}
+
+void MetricsCollector::recordRLStateVisit(const std::string& stateHash)
+{
+    rlStateVisitCounts[stateHash]++;
+}
+
+void MetricsCollector::checkRLConvergence(double currentReward, double currentExplorationRate) {
+    if (rlConverged) return;  // Already converged
     
-    // Could write to a separate expired packets CSV if needed
-    // For now, just track the count
+    recentRewards.push_back(currentReward);
+    recentExplorationRates.push_back(currentExplorationRate);
+    
+    // Keep only last CONVERGENCE_WINDOW values
+    if (recentRewards.size() > CONVERGENCE_WINDOW) {
+        recentRewards.erase(recentRewards.begin());
+        recentExplorationRates.erase(recentExplorationRates.begin());
+    }
+    
+    // Need enough data for convergence check
+    if (recentRewards.size() < CONVERGENCE_WINDOW) return;
+    
+    // Calculate average reward and exploration rate
+    double avgReward = 0.0;
+    double avgExplorationRate = 0.0;
+    for (double r : recentRewards) avgReward += r;
+    for (double e : recentExplorationRates) avgExplorationRate += e;
+    avgReward /= CONVERGENCE_WINDOW;
+    avgExplorationRate /= CONVERGENCE_WINDOW;
+    
+    // Calculate reward stability (standard deviation)
+    double rewardVariance = 0.0;
+    for (double r : recentRewards) {
+        double diff = r - avgReward;
+        rewardVariance += diff * diff;
+    }
+    rewardVariance /= CONVERGENCE_WINDOW;
+    double rewardStability = sqrt(rewardVariance);
+    
+    // Check convergence conditions:
+    // 1. Reward stability below threshold
+    // 2. Exploration rate at minimum (0.05)
+    bool rewardStable = rewardStability < CONVERGENCE_THRESHOLD;
+    bool explorationMinimized = avgExplorationRate <= 0.05;
+    
+    rlConvergenceFile << currentRound << "," 
+                      << (rewardStable && explorationMinimized ? "1" : "0") << ","
+                      << avgReward << "," 
+                      << avgExplorationRate << ","
+                      << rewardStability << "\n";
+    
+    if (rewardStable && explorationMinimized && !rlConverged) {
+        rlConvergenceRound = currentRound;
+        rlConverged = true;
+        EV << "RL CONVERGENCE DETECTED at round " << rlConvergenceRound << "\n";
+    }
+}
+
+bool MetricsCollector::isRLConverged() {
+    return rlConverged;
+}
+
+int MetricsCollector::getRLConvergenceRound() {
+    return rlConvergenceRound;
+}
+
+void MetricsCollector::accumulateRoundReward(double reward) {
+    roundTotalReward += reward;
+    roundRewardCount++;
+}
+
+void MetricsCollector::accumulateRoundExplorationRate(double explorationRate) {
+    roundTotalExplorationRate += explorationRate;
+    roundExplorationCount++;
+}
+
+void MetricsCollector::resetRoundRLAccumulators() {
+    roundTotalReward = 0.0;
+    roundRewardCount = 0;
+    roundTotalExplorationRate = 0.0;
+    roundExplorationCount = 0;
+}
+
+double MetricsCollector::getAverageRoundReward() {
+    return roundRewardCount > 0 ? roundTotalReward / roundRewardCount : 0.0;
+}
+
+double MetricsCollector::getAverageRoundExplorationRate() {
+    return roundExplorationCount > 0 ? roundTotalExplorationRate / roundExplorationCount : 0.0;
 }
 
 void MetricsCollector::recordEnergyConsumption(int nodeId, double energyConsumed)
@@ -534,6 +725,14 @@ void MetricsCollector::writeNetworkData(int roundNum, double timeStamp, double t
                    << avgEnergy << "\n";
         networkFile.flush();
     }
+    
+    // Check RL convergence at end of round
+    double avgReward = getAverageRoundReward();
+    double avgExplorationRate = getAverageRoundExplorationRate();
+    checkRLConvergence(avgReward, avgExplorationRate);
+    
+    // Reset accumulators for next round
+    resetRoundRLAccumulators();
 }
 
 double MetricsCollector::calculateAverageDelay()
@@ -610,7 +809,7 @@ void MetricsCollector::recordAggregationResult(int roundNum, int chId, int expec
             cluster.memberCount = expectedMembers;
             cluster.expectedMembers = expectedMembers;
             cluster.receivedMembers = receivedMembers;
-            cluster.deadlineHit = !deadlineMet;  // Swap logic: deadlineHit = 1 if deadline was NOT met
+            cluster.deadlineHit = deadlineMet;
             return;
         }
     }
@@ -621,7 +820,7 @@ void MetricsCollector::recordAggregationResult(int roundNum, int chId, int expec
     cluster.memberCount = expectedMembers;
     cluster.expectedMembers = expectedMembers;
     cluster.receivedMembers = receivedMembers;
-    cluster.deadlineHit = !deadlineMet;  // Swap logic: deadlineHit = 1 if deadline was NOT met
+    cluster.deadlineHit = deadlineMet;
     clusters.push_back(cluster);
 }
 

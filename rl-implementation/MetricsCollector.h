@@ -27,7 +27,26 @@ private:
     std::ofstream overheadFile;
     std::ofstream networkFile;
     std::ofstream clusteringFile;
-        std::ofstream uavTrajectoryFile;
+    std::ofstream uavTrajectoryFile;
+    std::ofstream rlRewardFile;
+    std::ofstream rlActionFile;
+    std::ofstream rlStateVisitFile;
+    std::ofstream bufferOverflowFile;
+    std::ofstream rlConvergenceFile;
+    
+    // RL convergence tracking
+    int rlConvergenceRound;
+    bool rlConverged;
+    std::vector<double> recentRewards;
+    std::vector<double> recentExplorationRates;
+    static const int CONVERGENCE_WINDOW = 50;  // Rounds to check for convergence
+    static constexpr double CONVERGENCE_THRESHOLD = 0.01;  // Reward stability threshold
+    
+    // Per-round RL tracking
+    double roundTotalReward;
+    int roundRewardCount;
+    double roundTotalExplorationRate;
+    int roundExplorationCount;
     
     // Metric data structures
     struct PacketInfo {        simtime_t genTime;
@@ -78,6 +97,12 @@ private:
     int roundBitsReceived;  // Track bits received for throughput
     std::vector<double> roundDelays;
     int totalExpiredPackets;  // Packets discarded due to age
+    std::map<int,int> roundExpiredMap;
+    std::map<int,double> roundRLRewardSum;
+    std::map<int,int> roundRLRewardCount;
+    std::map<int,int> roundRLActionCount;
+    std::map<int,int> roundRLExplorationCount;
+    std::unordered_map<std::string,int> rlStateVisitCounts;
     
     // Cumulative metrics
     int totalPacketsGenerated;
@@ -160,12 +185,30 @@ public:
     void writeContactData(int instance, simtime_t duration, double probability);
     void writeOverheadData(int roundNum, int controlPkts, int dataPkts, double ratio);
     void writeNetworkData(int roundNum, double timeStamp, double totalEnergy, int alive, int dead);
+    void recordRLReward(int roundNum, double reward);
+    void recordRLAction(int roundNum, bool exploration);
+    void recordRLStateVisit(const std::string& stateHash);
+    
+    // RL convergence detection
+    void checkRLConvergence(double currentReward, double currentExplorationRate);
+    bool isRLConverged();
+    int getRLConvergenceRound();
+    
+    // Per-round RL accumulation
+    void accumulateRoundReward(double reward);
+    void accumulateRoundExplorationRate(double explorationRate);
+    void resetRoundRLAccumulators();
+    double getAverageRoundReward();
+    double getAverageRoundExplorationRate();
     
     // Statistics
     double calculateAverageDelay();
     double calculatePDR();
     double calculateAverageResidualEnergy();
     double getTotalNetworkEnergy();
+    
+    // RL convergence data
+    void writeRLReport();
 
     // Accessors for termination logic
     int getLndRound() const { return lndRecorded ? lndRound : -1; }

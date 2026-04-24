@@ -2,9 +2,15 @@ import os
 import pandas as pd
 import matplotlib.pyplot as plt
 
-BASE = 'results/scenarios/RL-Baseline'
+possible_bases = [
+    'results/scenarios/RL-Baseline',
+    'results/RL-Baseline',
+    'results'
+]
+BASE = next((path for path in possible_bases if os.path.isdir(path)), possible_bases[0])
 OUT = 'plots/scenarios/RL-Baseline'
 os.makedirs(OUT, exist_ok=True)
+print('Using results base directory:', BASE)
 
 # Energy plot
 try:
